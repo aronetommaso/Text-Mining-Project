@@ -158,13 +158,16 @@ def measure_texts(texts: pd.Series, skip_pos: bool) -> tuple[pd.DataFrame, pd.Se
     if skip_pos:
         return features, sentences, "POS tagging was skipped with `--skip-pos`."
     try:
+        from nltk_resources import configure_nltk_data
+
+        configure_nltk_data()
         from nltk import pos_tag_sents
 
         tagged = pos_tag_sents(tokens.tolist())
-    except (ImportError, LookupError):
+    except (ImportError, LookupError, FileNotFoundError):
         return features, sentences, (
             "POS tagging was unavailable. Install `nltk` and run "
-            "`python -m nltk.downloader averaged_perceptron_tagger_eng` to enable it."
+            "`python -m nltk.downloader -d .nltk_data averaged_perceptron_tagger_eng` from the project directory."
         )
     for column, prefix in POS_PREFIXES.items():
         features[column] = [sum(tag.startswith(prefix) for _, tag in doc) / len(doc) for doc in tagged]

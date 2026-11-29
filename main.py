@@ -30,6 +30,10 @@ def main() -> None:
     ai_dir = args.output_root / "AIhuman"
     use_ai = args.dataset in ("both", "ai")
     use_quotes = args.dataset in ("both", "quotes")
+    if use_quotes or not args.eda_only:
+        from nltk_resources import require_nltk_resources
+
+        require_nltk_resources(include_wordnet=use_quotes)
     style = {"axes.spines.top": False, "axes.spines.right": False, "axes.titleweight": "bold",
              "font.size": 10, "axes.labelcolor": "#243347", "text.color": "#18283C"}
     with plt.rc_context(style), threadpool_limits(limits=4):
