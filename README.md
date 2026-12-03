@@ -14,7 +14,7 @@ Run these commands from the project root in a Python 3.11 environment.
 ```powershell
 python -m pip install numpy pandas scipy "scikit-learn==1.8.0" matplotlib python-dotenv ftfy wordcloud nltk
 python -m pip install "huggingface-hub==0.36.0" "transformers==4.57.3" torch "umap-learn==0.6.0"
-python -m nltk.downloader -d .nltk_data averaged_perceptron_tagger_eng wordnet
+python -m nltk.downloader -d .nltk_data averaged_perceptron_tagger_eng wordnet stopwords
 ```
 
 The project loads NLTK data from `.nltk_data` and the usual NLTK data directories. The project-local folder can be reused when switching Python environments.
@@ -27,7 +27,7 @@ python main.py --eda-only
 python main.py --dataset ai --csv "C:\path\to\ai_vs_human_text_2026.csv"
 ```
 
-`--eda-only` includes preparation, the group split manifest, and the development leakage diagnostic. It skips the GloVe/MiniLM matrices, the model-token audit, and the exploratory clustering pilot. The original EDA entry points remain `python author.py` and `python ai_human.py`.
+`--eda-only` includes preparation, the group split manifest, and the development leakage diagnostic. The full run also generates the GloVe/MiniLM matrices and the model-token audit. The original EDA entry points remain `python author.py` and `python ai_human.py`. The fixed-k quote pilot is available in the Git history.
 
 `--quotes-input` accepts a local JSONL copy. Install `pyarrow` to load a local Arrow stream or file.
 
@@ -36,3 +36,15 @@ python main.py --dataset ai --csv "C:\path\to\ai_vs_human_text_2026.csv"
 - `output/AIhuman/DataPreparation` stores the deduplicated corpus, template-family assignments, and frozen split. `group_splits.csv` assigns each development text a validation fold.
 - Each `Representation` folder stores matrices and a `row_index.csv` that defines their row order. AI vs Human exploratory matrices use development data. Refit learned transformations within each training fold for model evaluation.
 - `output/AIhuman/Classification/LeakageDiagnostic` stores the matched-test experiment on development data. The test partition in `group_splits.csv` remains reserved for final evaluation.
+
+## English Quotes preprocessing study
+
+Run the preprocessing study against the two prepared quote corpora.
+
+```powershell
+python quote_preprocessing.py
+```
+
+On a fresh clone, use `python main.py --dataset quotes --eda-only` once to create `quotes_clean.jsonl` and `quotes_authors.jsonl`. The preprocessing study reads those files from `output/Authors/DataPreparation` and writes its own tables, row index, transformed tokens, methodology, and figures to `output/Authors/Preprocessing`. It can reuse a matching representation index. The study uses prepared text and NLTK's English stopword list, POS tagger, and WordNet from the setup commands above.
+
+P0–P3 reproduce the existing lexical baselines. P4 expands high-confidence contractions. P5 and P6 compare NLTK and scikit-learn stopword filters. P7 evaluates a configurable dialogue-word trial. P8–P10 compare independent morphological transformations against P5. Pass `--domain-stopwords <file.csv>` to replace the trial list. The file needs `term` and `reason` columns with one token per row. A header-only CSV produces a trial with no extra terms.

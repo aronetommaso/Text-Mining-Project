@@ -8,11 +8,9 @@ from matplotlib import pyplot as plt
 import numpy as np
 import pandas as pd
 from scipy import sparse
-from sklearn.cluster import KMeans
 from sklearn.feature_extraction import DictVectorizer
 from sklearn.feature_extraction.text import CountVectorizer, TfidfTransformer, TfidfVectorizer
 from sklearn.impute import SimpleImputer
-from sklearn.metrics import silhouette_score
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import normalize, StandardScaler
 
@@ -172,19 +170,6 @@ def project_umap(matrices: dict, categories: pd.Series, output: Path, name: str)
     save_figure(fig, output, name)
 
 
-def compare_clustering(matrices: dict, folder: Path) -> None:
-    results = []
-    for name, matrix in matrices.items():
-        predicted = KMeans(n_clusters=12, n_init=10, random_state=42).fit_predict(matrix)
-        sizes = pd.Series(predicted).value_counts()
-        silhouette = silhouette_score(matrix, predicted, metric="cosine", sample_size=min(900, len(predicted)),
-                                      random_state=42) if sizes.size > 1 else np.nan
-        results.append((name, 12, int(sizes.min()), int(sizes.max()), silhouette))
-    pd.DataFrame(results, columns=["representation", "fixed_k", "smallest_cluster", "largest_cluster",
-                                   "cosine_silhouette_sample"]).to_csv(folder / "fixed_k_clustering_pilot.csv", index=False,
-                                                                                  float_format="%.6f")
-
-
 def quote_representations(clean: pd.DataFrame, pipelines: dict, encoder: MiniLMEncoder, glove: Path,
                           eda: Path, output: Path) -> None:
     matrices = {}
@@ -217,8 +202,6 @@ def quote_representations(clean: pd.DataFrame, pipelines: dict, encoder: MiniLME
     )
     rows = clean[["quote_id", "canonical_quote_id"]].assign(glove_token_coverage=coverage)
     save_matrices(matrices, rows, output)
-    compare_clustering({name: matrix for name, matrix in matrices.items()
-                        if name.startswith("tfidf") or name in {"glove_mean", "glove_idf_mean", "sentence_bert"}}, output)
     themes = {"inspiration", "life", "love", "humor", "books"}
     categories = clean["tags_normalized"].map(lambda tags: sorted(themes.intersection(tags)))
     color_group = categories.map(lambda values: values[0].capitalize() if len(values) == 1 else
@@ -236,9 +219,8 @@ def quote_representations(clean: pd.DataFrame, pipelines: dict, encoder: MiniLME
         "token audit lists their IDs for review. The prepared text retains full quotes. The chunking audit "
         "compares truncated vectors to token-weighted means over non-overlapping chunks for the affected quotes.\n\n"
         "The UMAP panels use the same quotes and independent cosine projections. Color encodes selected tags after "
-        "projection. Quotes with more than one selected tag have a separate color. A fixed-k pilot uses K-means "
-        "with 12 clusters, 10 starts and the same documents. The cosine silhouette uses the same seeded sample. "
-        "Different feature spaces may have different distance structure, so this pilot is descriptive.\n",
+        "projection. Quotes with more than one selected tag have a separate color. These projections are "
+        "exploratory descriptions of different feature spaces.\n",
         encoding="utf-8",
     )
 
