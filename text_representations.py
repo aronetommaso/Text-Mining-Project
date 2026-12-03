@@ -21,6 +21,20 @@ from representation_eda import DEFAULT_MODEL
 
 MINILM_REVISION = "1110a243fdf4706b3f48f1d95db1a4f5529b4d41"
 GLOVE_DEFAULT = Path.home() / "gensim-data" / "glove-wiki-gigaword-50" / "glove-wiki-gigaword-50.gz"
+MINILM_FILES = ("tokenizer.json", "tokenizer_config.json", "config.json", "model.safetensors",
+                "sentence_bert_config.json", "special_tokens_map.json", "vocab.txt")
+
+
+def resolve_minilm_snapshot(extra_files: tuple[str, ...] = ()) -> Path:
+    """Resolve the pinned MiniLM snapshot, downloading only required files when missing."""
+    from huggingface_hub import hf_hub_download, snapshot_download
+
+    config = hf_hub_download(DEFAULT_MODEL, "sentence_bert_config.json", revision=MINILM_REVISION)
+    folder = Path(config).parent
+    files = (*MINILM_FILES, *extra_files)
+    if not all((folder / file).is_file() for file in files):
+        folder = Path(snapshot_download(DEFAULT_MODEL, revision=MINILM_REVISION, allow_patterns=list(files)))
+    return folder
 
 
 class MiniLMEncoder:
@@ -29,17 +43,11 @@ class MiniLMEncoder:
     def __init__(self, model_dir: Path | None = None):
         import json
         import torch
-        from huggingface_hub import hf_hub_download, snapshot_download
         from transformers import AutoModel, AutoTokenizer
 
         self.source = f"`{DEFAULT_MODEL}` revision `{MINILM_REVISION}`" if model_dir is None else f"local model `{model_dir.name}`"
         if model_dir is None:
-            config = hf_hub_download(DEFAULT_MODEL, "sentence_bert_config.json", revision=MINILM_REVISION)
-            model_dir = Path(config).parent
-            files = ["tokenizer.json", "tokenizer_config.json", "config.json", "model.safetensors",
-                     "sentence_bert_config.json", "special_tokens_map.json", "vocab.txt"]
-            if not all((model_dir / file).is_file() for file in files):
-                model_dir = Path(snapshot_download(DEFAULT_MODEL, revision=MINILM_REVISION, allow_patterns=files))
+            model_dir = resolve_minilm_snapshot()
         self.tokenizer = AutoTokenizer.from_pretrained(str(model_dir), local_files_only=True)
         self.model = AutoModel.from_pretrained(str(model_dir), local_files_only=True).eval()
         self.max_length = json.loads((model_dir / "sentence_bert_config.json").read_text())["max_seq_length"]
@@ -50,13 +58,15 @@ class MiniLMEncoder:
         sequences = self.tokenizer(texts, truncation=False, padding=False, add_special_tokens=True, verbose=False)
         return np.fromiter(map(len, sequences["input_ids"]), dtype=int, count=len(texts))
 
-    def pool(self, inputs) -> np.ndarray:
+    def pool(self, inputs, normalize_embeddings: bool = True) -> np.ndarray:
         tokens = self.model(**inputs).last_hidden_state
         mask = inputs["attention_mask"].unsqueeze(-1)
         pooled = (tokens * mask).sum(1) / mask.sum(1).clamp(min=1)
-        return self.torch.nn.functional.normalize(pooled, p=2, dim=1).numpy()
+        if normalize_embeddings:
+            pooled = self.torch.nn.functional.normalize(pooled, p=2, dim=1)
+        return pooled.numpy()
 
-    def encode(self, texts: list[str], lengths: np.ndarray) -> np.ndarray:
+    def encode(self, texts: list[str], lengths: np.ndarray, *, normalize_embeddings: bool = True) -> np.ndarray:
         embeddings = np.empty((len(texts), self.model.config.hidden_size), dtype=np.float32)
         order = np.argsort(lengths, kind="stable")
         with self.torch.inference_mode():
@@ -64,18 +74,25 @@ class MiniLMEncoder:
                 batch = order[start:start + 48]
                 inputs = self.tokenizer([texts[index] for index in batch], return_tensors="pt", padding=True,
                                         truncation=True, max_length=self.max_length)
-                embeddings[batch] = self.pool(inputs)
+                embeddings[batch] = self.pool(inputs, normalize_embeddings)
         return embeddings
 
-    def encode_chunks(self, text: str) -> tuple[np.ndarray, int]:
+    def encode_chunks(self, text: str, *, normalize_embedding: bool = True) -> tuple[np.ndarray, int]:
         tokens = self.tokenizer(text, truncation=False, add_special_tokens=False, verbose=False)["input_ids"]
         window = self.max_length - self.tokenizer.num_special_tokens_to_add(pair=False)
         chunks = [tokens[start:start + window] for start in range(0, len(tokens), window)]
-        encoded = [self.tokenizer.prepare_for_model(chunk, return_attention_mask=True, verbose=False) for chunk in chunks]
+        encoded = [self.tokenizer.prepare_for_model(chunk, truncation=False, return_attention_mask=True,
+                                                    verbose=False) for chunk in chunks]
+        for chunk, encoding in zip(chunks, encoded):
+            expected = self.tokenizer.build_inputs_with_special_tokens(chunk)
+            if len(expected) > self.max_length or encoding["input_ids"] != expected:
+                raise ValueError("MiniLM chunk encoding changed or exceeded its configured token budget.")
         batch = self.tokenizer.pad(encoded, padding=True, return_tensors="pt", verbose=False)
         with self.torch.inference_mode():
             pooled = np.average(self.pool(batch), axis=0, weights=[len(chunk) for chunk in chunks])
-        return normalize(pooled.reshape(1, -1))[0], len(chunks)
+        if normalize_embedding:
+            pooled = normalize(pooled.reshape(1, -1))[0]
+        return pooled, len(chunks)
 
 
 def embedding_length_audit(data: pd.DataFrame, word_lengths: list[int], lengths: np.ndarray, limit: int, eda: Path) -> None:
@@ -91,26 +108,30 @@ def embedding_length_audit(data: pd.DataFrame, word_lengths: list[int], lengths:
     percentiles.to_csv(eda / "quote_token_length_percentiles.csv", index_label="statistic", float_format="%.2f")
 
 
-def glove_vectors(documents: list[list[str]], file: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def load_glove_vocabulary(file: Path, vocabulary: set[str]) -> dict[str, np.ndarray]:
     # Read only vectors matching the corpus vocabulary. Both raw text and Gensim's gzip format work.
     if not file.is_file():
         raise FileNotFoundError(f"Pass --glove with the GloVe 50d text or gzip file. Expected {file}.")
-    documents = [Counter(words) for words in documents]
-    frequencies = Counter(word for words in documents for word in words)
     vectors = {}
     opener = gzip.open if file.suffix.lower() == ".gz" else open
     with opener(file, "rt", encoding="utf-8") as stream:
         for line in stream:
             word, _, coordinates = line.partition(" ")
-            if word in frequencies:
+            if word in vocabulary:
                 vector = np.fromstring(coordinates, sep=" ", dtype=np.float32)
                 if len(vector) == 50:
                     vectors[word] = vector
     if not vectors:
         raise ValueError(f"No 50-dimensional GloVe vectors matched words in {file}.")
+    return vectors
+
+
+def pool_glove(documents: list[Counter], vectors: dict[str, np.ndarray]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Return unnormalized mean and IDF-weighted mean vectors and covered token counts."""
+    frequencies = Counter(word for words in documents for word in words)
     simple = np.zeros((len(documents), 50), dtype=np.float32)
     weighted = np.zeros_like(simple)
-    coverage = np.zeros(len(documents))
+    covered_tokens = np.zeros(len(documents), dtype=np.int64)
     for row, counts in enumerate(documents):
         used = {word: count for word, count in counts.items() if word in vectors}
         if used:
@@ -119,7 +140,16 @@ def glove_vectors(documents: list[list[str]], file: Path) -> tuple[np.ndarray, n
             idf = np.asarray([1 + np.log((1 + len(documents)) / (1 + frequencies[word])) for word in used])
             simple[row] = np.average(matrix, axis=0, weights=weights)
             weighted[row] = np.average(matrix, axis=0, weights=weights * idf)
-            coverage[row] = weights.sum() / sum(counts.values())
+            covered_tokens[row] = weights.sum()
+    return simple, weighted, covered_tokens
+
+
+def glove_vectors(documents: list[list[str]], file: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    counts = [Counter(words) for words in documents]
+    vectors = load_glove_vocabulary(file, {word for doc in counts for word in doc})
+    simple, weighted, covered = pool_glove(counts, vectors)
+    totals = np.array([sum(doc.values()) for doc in counts])
+    coverage = np.divide(covered, totals, out=np.zeros(len(counts)), where=totals > 0)
     return normalize(simple), normalize(weighted), coverage
 
 
