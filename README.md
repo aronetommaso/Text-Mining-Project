@@ -97,3 +97,50 @@ Step 4 validates the saved matrix, corpus and neighbor checksums, then compares 
 Results are saved under `output/Authors/PreClustering/Step4`. Start with `findings.md`, `methodology.md` and `figures/`. The consolidated tables include the shortlist, geometry, projection coordinates and parameters, projection quality, local density, graph diagnostics and UMAP sensitivity. The analysis manifest records the input, code and result hashes. `--reuse` validates the complete cached run. `--figures-only` redraws figures from the verified analysis tables.
 
 `--step2-dir`, `--step3-dir`, `--prepared-dir`, `--preprocessing-dir` and `--output-dir` support alternate locations. Step 4 uses the saved matrices in place and requires no GloVe or Sentence-BERT model files of its own.
+
+## English Quotes clustering · Steps 5–8
+
+Run the clustering phases in order after the Step 2–4 artifacts are available. Each phase validates the upstream inputs it consumes. The repository's scikit-learn 1.8 dependency supplies DBSCAN and HDBSCAN.
+
+```powershell
+python quote_clustering.py --reuse
+python author_representations.py --approach direct --reuse
+python author_clustering.py --approach direct --reuse
+python author_representations.py --approach thematic --reuse
+python author_clustering.py --approach thematic --reuse
+python clustering_comparison.py --reuse
+python -m unittest discover -s tests
+```
+
+Quote models use the six original representations on the 2,478 valid quotations. Direct author profiles average valid quotation vectors and normalize the result. Thematic author profiles use the saved quote assignments. The primary author comparison uses a minimum of five valid screened quotations per author. Thresholds 10 and 20 measure sensitivity to author support. For noisy source partitions, the assigned-only thematic profile requires at least five assigned quotations and 50% coverage.
+
+Silhouette selection uses cosine for quote and direct author partitions and Hellinger for thematic author partitions. Density results report both assigned coverage and silhouette on the assigned subset. The default quote centroid search estimates runtime before choosing the full or staged grid. The pilot and both screening and final settings are included in the exported tables.
+
+The quote and author clustering entry points accept `--representation` and `--algorithm` filters. Author clustering also accepts `--threshold 5 10 20`. List multiple representation or algorithm values separated by spaces and quote algorithm names containing spaces. Apply `--figures-only` to quote clustering, author clustering, or comparison to redraw figures from the saved results. `--reuse` validates experiment assignments and supported model artifacts before reuse.
+
+Results go to `output/Authors/Clustering`. Start with `findings.md`, `methodology.md`, and the consolidated experiment, selection, comparison, and stability tables. The quote, direct author, and thematic author directories contain detailed assignments, representations, interpretation tables and figures. The root manifest records completed outputs and their checksums. The generated outputs stay local to each checkout.
+
+## English Quotes final selection and presentation
+
+Run this workflow after the clustering experiments and Step 8 robustness analysis are available.
+
+```powershell
+python clustering_final.py --reuse
+python clustering_final.py --figures-only
+```
+
+The final study validates the saved LSA quotation partition, the direct Sentence-BERT author partition, and the thematic K-Means partition built from the same LSA quotation labels. It reuses their original assignments and adds 20 targeted bootstrap refits for the thematic model. `--reuse` validates the source and output fingerprints. `--figures-only` renders figures from the verified saved analytical tables.
+
+Results go to `output/Authors/Final/`. Open `Reports/final_clustering_selection.md` for the official models, `Reports/storytelling.md` for the research narrative, `Storytelling/Core/index.html` for the 15 core figures, and `Interpretation/QuoteLevel/ClusterCards/atlas.html` for all 30 quote cluster cards. The catalog pairs unnumbered PNG and SVG data figures with explanatory captions and analytical provenance.
+
+## English Quotes preprocessing and representation workflow
+
+Run this single entry point from the repository root to export the matrices and draw the preprocessing, representation, and UMAP figures.
+
+```powershell
+python author_representation_workflow.py
+```
+
+The workflow uses verified Step 1 and Step 2 artifacts when available. It adds a 100-dimensional Doc2Vec representation trained on the filtered quotation tokens with the PV-DBOW objective and negative sampling. The existing PyTorch dependency supplies training. On a fresh checkout, use the dependency and NLTK setup above, then pass `--glove` with the local GloVe file unless it is at the default path. `--quotes-input` accepts local JSONL or Arrow data with `quote`, `author`, and `tags` columns. `--minilm-dir` selects a local copy of the pinned MiniLM snapshot. `--rebuild` recomputes the package in its own output directory.
+
+The default destination is `output/Authors/RepresentationWorkflow`. In `Representation/`, the `representation_catalog.csv` links each sparse NPZ or dense NPY matrix to the shared `row_index.csv` and, where available, a vocabulary. `--dense-csv` adds compressed CSV copies with canonical quote IDs. Figures are under `Preprocessing/figures`, `Representation/Step2/figures`, `Representation/Doc2Vec/figures`, and `Representation/UMAP/figures`. The UMAP coordinates use a shared valid population, and the same coordinates are used for author and thematic tag overlays.
