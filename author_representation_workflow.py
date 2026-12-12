@@ -1,4 +1,4 @@
-"""Prepare English Quotes, export text representations and draw unsupervised UMAP maps."""
+"""Prepare English Quotes, export text representations and evaluate their neighborhoods."""
 
 import argparse
 from collections import Counter
@@ -14,6 +14,7 @@ matplotlib.use("Agg")
 
 from matplotlib import pyplot as plt
 from matplotlib.lines import Line2D
+from matplotlib.ticker import PercentFormatter
 import numpy as np
 import pandas as pd
 from sklearn.preprocessing import normalize
@@ -26,7 +27,8 @@ from quote_refinement import prepare_quotes
 from quote_representation_figures import save_step2_figures
 from quote_representations import (Artifacts, FAMILY_DIRS, GLOVE_DEFAULT, build_family, load_corpus,
                                   sha256_file, verify_minilm_snapshot, write_json, write_methodology)
-from quote_similarity import ROOT, load_inputs, read_matrix
+from quote_similarity import BASELINE_DRAWS, ROOT, SEED, align_main_metadata, cosine_block, load_inputs, rank_matrix, read_matrix
+from quote_similarity_metadata import K_VALUES, baseline_comparison, baseline_draws, macro_metrics, neighborhood_metrics
 
 
 OUTPUT = ROOT / "RepresentationWorkflow"
@@ -35,6 +37,16 @@ DOC_SETTINGS = dict(dimensions=100, epochs=40, negatives=5, batch_size=1024, lea
 MAPS = {
     "R03": "Unfiltered TF-IDF", "R04": "Filtered TF-IDF", "R09": "Filtered TF-IDF + bigrams",
     "R11": "LSA (100 dimensions)", "R17": "Mean GloVe", DOC2VEC: "Doc2Vec (PV-DBOW)", "R21": "Sentence-BERT",
+}
+RETRIEVAL_LABELS = {
+    "R02": "Raw term\nfrequency",
+    "R03": "Unfiltered\nTF-IDF",
+    "R04": "Filtered\nTF-IDF",
+    "R09": "Filtered TF-IDF\nwith bigrams",
+    "R11": "LSA (100\ndimensions)",
+    "R17": "Mean GloVe\n(filtered)",
+    "R20": "Sentence-BERT\n(truncated)",
+    "R21": "Sentence-BERT\n(chunked)",
 }
 PALETTE = ("#0072B2", "#D55E00", "#009E73", "#CC79A7", "#886701", "#26435C", "#56A4BC", "#8A6145")
 THEMES = ("love", "books", "death")
@@ -279,6 +291,65 @@ def export_umap(root, inputs, doc2vec, reuse):
     return len(main)
 
 
+def export_thematic_retrieval(root, inputs):
+    """Compare exact cosine neighborhoods on the Step 3 quotation population."""
+    index = inputs.corpus.index
+    inclusive = np.flatnonzero(~index.representation_row.isin(inputs.zero.representation_row).to_numpy())
+    main_positions = np.flatnonzero(~index.representation_row.iloc[inclusive].isin(inputs.low.representation_row).to_numpy())
+    main = inclusive[main_positions]
+    if len(main) <= max(K_VALUES) or not any(inputs.corpus.quotes.tags_normalized.iloc[main]):
+        print("Skipped thematic retrieval: too few quotations with usable metadata.", flush=True)
+        return False
+    meta, _ = align_main_metadata(inputs, main)
+    if not len(meta.cross_queries):
+        print("Skipped thematic retrieval: too few screened and tagged cross-author candidates.", flush=True)
+        return False
+    ids = meta.quotes.canonical_quote_id.to_numpy()
+    modes = [
+        ("All candidates", np.arange(len(ids)), None),
+        ("Cross-author", meta.cross_queries, meta.cross_candidates),
+    ]
+    k = 10
+    observed = []
+    for rid in RETRIEVAL_LABELS:
+        # Match Step 3 by excluding low-energy LSA vectors after computing cosine scores.
+        full = cosine_block(read_matrix(inputs.matrix_paths[rid])[inclusive])
+        scores = full[np.ix_(main_positions, main_positions)]
+        for mode, queries, pools in modes:
+            ranks = rank_matrix(scores, ids, queries, pools, ks=(k,))
+            metrics = macro_metrics(neighborhood_metrics(meta, queries, ranks.indexes))
+            observed.append(dict(representation_id=rid, mode=mode, k=k, queries=len(queries), **metrics))
+    random = baseline_draws(meta, SEED, BASELINE_DRAWS)
+    comparison = baseline_comparison(pd.DataFrame(observed), random).query("metric == 'shared_tag_precision'").copy()
+    comparison.insert(1, "representation", comparison.representation_id.map(
+        {rid: label.replace("\n", " ") for rid, label in RETRIEVAL_LABELS.items()}
+    ))
+
+    out = root / "Similarity"
+    figures = out / "figures"
+    figures.mkdir(parents=True, exist_ok=True)
+    comparison.to_csv(out / "thematic_retrieval_summary.csv", index=False, float_format="%.9g")
+    positions = np.arange(len(RETRIEVAL_LABELS))
+    fig, axes = plt.subplots(1, 2, figsize=(18, 4.85), sharey=True, layout="constrained")
+    for ax, (mode, _, _), color in zip(axes, modes, ("#2D5191", "#137D79")):
+        rows = comparison[comparison["mode"].eq(mode)].set_index("representation_id").loc[list(RETRIEVAL_LABELS)]
+        bars = ax.bar(positions, rows.observed, color=color, label="Exact retrieval", zorder=2)
+        mean = ax.axhline(rows.random_mean.iat[0], color="#202D3E", linestyle="--", label="Random mean", zorder=3)
+        band = ax.axhspan(rows.random_p05.iat[0], rows.random_p95.iat[0], alpha=.22, color="#7D91A5",
+                          label="Random 5th–95th percentiles", zorder=3)
+        ax.set(title=mode, ylabel="Macro shared-tag precision@10")
+        ax.set_xticks(positions, list(RETRIEVAL_LABELS.values()), fontsize=8.5)
+        ax.bar_label(bars, labels=[f"{value:.2%}" if rid in ("R20", "R21") else ""
+                                  for rid, value in rows.observed.items()], padding=3, fontsize=9)
+        ax.yaxis.set_major_formatter(PercentFormatter(1))
+        ax.tick_params(axis="y", labelleft=True)
+        ax.spines[["top", "right"]].set_visible(False)
+        ax.legend(handles=[mean, band, bars], loc="upper left", frameon=False, fontsize=9)
+    axes[0].set_ylim(0, comparison.observed.max() * 1.14)
+    save_figure(fig, figures, "thematic_retrieval_and_random_reference")
+    return True
+
+
 def settings(args):
     legacy = ROOT / "Representation/Step2/representation_manifest.csv"
     return dict(code_sha256=sha256_file(Path(__file__)), dense_csv=args.dense_csv,
@@ -340,7 +411,15 @@ def run(args):
             inputs = build_base(staged, args, out)
             doc_matrix = export_catalog(staged / "Representation", inputs, args.dense_csv)
             n = export_umap(staged / "Representation", inputs, doc_matrix, reuse=not args.rebuild)
+            retrieval = export_thematic_retrieval(staged / "Representation", inputs)
         rename_figures(staged)
+        retrieval_note = (
+            "The thematic retrieval figure compares the share of the ten nearest neighbors that share a tag with "
+            "the query, averaged across eligible queries. The cross-author panel restricts retrieval to screened "
+            "quotations by different authors. The dashed line and shaded band show the mean and 5th–95th percentiles "
+            "of 50 uniform random draws from the same candidate pools. Both Sentence-BERT variants are included.\n\n"
+            if retrieval else ""
+        )
         (staged / "methodology.md").write_text(
             "# English Quotes representation workflow\n\n"
             "TF-IDF is sparse and count-based. LSA derives dense vectors from TF-IDF. GloVe represents quotes "
@@ -352,7 +431,7 @@ def run(args):
             "include the canonical ID and every dense component.\n\n"
             f"Cosine UMAP uses a common population of {n:,} quotations. Zero vectors and previously flagged low-energy "
             "LSA rows are recorded in the exclusion table. Screened author and theme annotations color the plots after "
-            "projection. Theme highlights preserve overlapping labels.\n\n"
+            "projection. Theme highlights preserve overlapping labels.\n\n" + retrieval_note +
             "[Paragraph Vector](https://proceedings.mlr.press/v32/le14.html)\n",
             encoding="utf-8",
         )

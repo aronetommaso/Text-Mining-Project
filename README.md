@@ -144,3 +144,33 @@ python author_representation_workflow.py
 The workflow uses verified Step 1 and Step 2 artifacts when available. It adds a 100-dimensional Doc2Vec representation trained on the filtered quotation tokens with the PV-DBOW objective and negative sampling. The existing PyTorch dependency supplies training. On a fresh checkout, use the dependency and NLTK setup above, then pass `--glove` with the local GloVe file unless it is at the default path. `--quotes-input` accepts local JSONL or Arrow data with `quote`, `author`, and `tags` columns. `--minilm-dir` selects a local copy of the pinned MiniLM snapshot. `--rebuild` recomputes the package in its own output directory.
 
 The default destination is `output/Authors/RepresentationWorkflow`. In `Representation/`, the `representation_catalog.csv` links each sparse NPZ or dense NPY matrix to the shared `row_index.csv` and, where available, a vocabulary. `--dense-csv` adds compressed CSV copies with canonical quote IDs. Figures are under `Preprocessing/figures`, `Representation/Step2/figures`, `Representation/Doc2Vec/figures`, and `Representation/UMAP/figures`. The UMAP coordinates use a shared valid population, and the same coordinates are used for author and thematic tag overlays.
+
+The thematic retrieval figure is saved as `Representation/Similarity/figures/thematic_retrieval_and_random_reference.png`. It compares shared-tag precision@10 for all candidates and for candidates by different screened authors. The labelled bars include both Sentence-BERT variants, and the score table is in `Representation/Similarity/thematic_retrieval_summary.csv`.
+
+## English Quotes clustering workflow
+
+After exporting the representations, run the second entry point from the repository root.
+
+```powershell
+python author_clustering_workflow.py
+```
+
+The script reads `output/Authors/RepresentationWorkflow` and writes to `output/Authors/ClusteringWorkflow`. It evaluates average-linkage HAC, Euclidean K-Means, and Spherical K-Means on all exported representations for quotation clustering (K from 2 to 30) and mean-pooled author clustering (K from 2 to 15). Both levels compare models with cosine silhouette. The second author analysis evaluates K-Means with Hellinger silhouette on the distributions of quotations across the selected quotation clusters. The two author analyses use the same cohort, with at least five screened quotations per author.
+
+Start with `report.md` and `selected_configurations.csv`. The `QuoteLevel`, `DirectAuthorLevel`, and `ThematicAuthorLevel` directories contain the sweeps, optimal K by representation and algorithm, cluster diagnostics, selected assignments, UMAP maps, and interpretation. The thematic directory also includes each author's quotation shares, a composition chart, and a theme enrichment heatmap.
+
+The default sweep uses three initializations per centroid fit. Identical runs reuse the results when the inputs, settings, and output checksums match. Pass `--rebuild` for a fresh run or `--input-dir` and `--output-dir` to use different locations. A shorter run for checking the workflow can use a separate output directory.
+
+```powershell
+python author_clustering_workflow.py --representations R04 D01 --quote-k-max 4 --author-k-max 4 --starts 1 --output-dir output/Authors/ClusteringWorkflowSmoke
+```
+
+### Theme-focused quotation partition
+
+The theme-focused analysis uses truncated Sentence-BERT (R20) with Spherical K-Means and 12 quotation groups. It uses this partition for the quotation UMAP, cluster interpretation, and thematic author profiles.
+
+```powershell
+python author_clustering_workflow.py --quote-partition R20 spherical_kmeans 12 --output-dir output/Authors/ClusteringWorkflowThematic
+```
+
+`--quote-partition` takes a catalog ID, a method (`average_linkage`, `euclidean_kmeans`, or `spherical_kmeans`), and K from the quotation sweep. The output includes `QuoteLevel/quote_selection_comparison.csv`, which compares the chosen partition with the silhouette reference. The comparison measures how often tagged quotations from different screened authors share a tag within a cluster. A supported theme tag occurs in at least five quotations, covers at least 10% of its cluster, and appears at least twice as frequently as in the full quotation corpus.
