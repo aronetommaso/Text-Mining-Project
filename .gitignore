@@ -1,3 +1,4 @@
 /.env
 /output
 /.nltk_data/
+*.csv
